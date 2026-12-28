@@ -1,0 +1,187 @@
+﻿yolo_detect:
+  ros__parameters:
+    # 注意：本车 usb_cam 实际发布的是 /image_raw
+    # （/camera/color/image_raw 那个是 Astra 深度相机的命名，本车没有）
+    image_topic: /image_raw
+    # 注意：容器只挂载了 wheeltec_ros2 / shared_dir / ros2_shared_dir，
+    # 所以模型要放在这些目录里，/home/wheeltec/models 在容器中不可见
+    model_path: /home/wheeltec/wheeltec_ros2/models/best.pt
+    imgsz: 416
+    conf: 0.40
+    iou: 0.45
+    max_fps: 5.0
+    hfov_deg: 60.0
+    output_topic: /target_detection
+    # 用 COCO 权重先验证链路时，可把模型自己的类名映射成我们的语义名
+    # 例：class_alias: 'person:ultraman,cat:monster'
+    class_alias: ''
+
+decide:
+  ros__parameters:
+    trigger_class: monster
+    friendly_class: ultraman
+    conf_min: 0.50
+    confirm_frames: 3
+    target_lost_frames: 15
+
+    detection_topic: /target_detection
+    scan_topic: /scan
+    cmd_vel_topic: /cmd_vel
+    gimbal_topic: /gimbal_cmd
+    state_topic: /mission_state
+
+    dry_run: true            # ← 第一次测试保持 true；确认后再改 false
+    align_tol_deg: 6.0
+    align_kp: 1.2
+    align_w_max: 0.7
+    align_v: 0.06
+    approach_speed: 0.12
+    stop_distance: 0.90
+    safety_distance: 0.35
+    scan_cone_deg: 25.0
+    max_approach_time: 20.0
+
+    interact_duration: 2.0
+    cooldown: 8.0
+
+    # 音效：文件放在 sound_dir 下，换名字用下面的参数改
+    sound_enabled: true
+    sound_dir: /home/wheeltec/wheeltec_ros2/sounds
+    sound_alert: alarm.wav
+    sound_attack: attack.wav
+    sound_friendly: friendly.wav
+    sound_resume: resume.wav
+    # 树莓派5 有 HDMI + USB 两块声卡，默认会走 HDMI（无声），这里指定 USB 声卡。
+    # 用 `aplay -l` 查看实际卡名；不确定就留空走系统默认。
+    audio_device: 'plughw:CARD=Device,DEV=0'
+    # single = 只在交互阶段播一段完整音效（推荐，干净）
+    # full   = 多段音效（预警 + 攻击 + 恢复；节奏快时容易互相打断）
+    sound_mode: single
+
+    patrol_enabled: false
+    waypoints: ''
+
+gimbal_bridge:
+  ros__parameters:
+    port: /dev/ttyUSB0
+    baudrate: 115200
+    gimbal_topic: /gimbal_cmd
+    timeout: 2.0
+    dry_run: false
+
+bgm_player:
+  ros__parameters:
+    enabled: true
+    sound_dir: /home/wheeltec/wheeltec_ros2/sounds
+    bgm_file: bgm.wav
+    # 进入 INTERACT（光效展示）时自动暂停背景音乐，避免盖住攻击音效
+    duck_when_interacting: true
+    state_topic: /mission_state
+    audio_device: 'plughw:CARD=Device,DEV=0'
+
+stuck_watchdog:
+  ros__parameters:
+    cmd_topic: /cmd_vel
+    odom_topic: /odom_combined
+    status_topic: /navigate_to_pose/_action/status
+    cancel_service: /navigate_to_pose/_action/cancel_goal
+    hazard_topic: /hazard_cloud
+    event_topic: /stuck_events
+    base_frame: base_footprint
+    cloud_frame: map
+
+    # 判据：命令要求走、但位移明显不足（滑动窗，始终回看最近 stuck_window 秒）
+    cmd_thresh: 0.05          # m/s，命令速度门限
+    stuck_window: 1.5         # s，滑动窗长度
+    min_travel: 0.05          # m，窗口内最少实际位移
+    travel_ratio: 0.35        # 实走odom/期望位移 低于此值算堵转（判据一）
+    active_ratio: 0.60        # 窗口内有效命令时间占比下限（低于此值说明刚起步/等目标，不判）
+    min_expected: 0.20        # m，短窗期望位移下限（太小说明在低速爬行，不判卡死）
+    progress_window: 5.0      # s，长窗长度（低速卡死靠它，0=禁用）
+    min_progress: 0.20        # m，长窗内最少总位移
+    min_speed_ok: 0.03        # m/s，最近0.5s均值高于此值视为在动（起步保护）
+    idle_timeout: 12.0        # s，nav 有目标却无命令无位移多久报警（0=禁用）
+    require_nav_active: false # true = 只在 Nav2 有活动目标时检测
+
+    # 打滑判据：odom 位移大但 map 位移小（轮子空转，车没真走）
+    slip_check: true
+    slip_min_odom: 0.15       # m，odom 至少动这么多才判打滑
+    slip_map_ratio: 0.40      # map位移/odom位移 低于此值算打滑
+
+    # 脱困（方向自动取「与卡死方向相反」）
+    escape_enabled: true
+    escape_speed: 0.12        # m/s，幅值；前进被卡则倒车，倒车被卡则前进
+    escape_distance: 0.35     # m
+    escape_timeout: 6.0       # s，脱困超时（0.35m@0.12m/s 需约 3s，留加速余量）
+    cancel_wait: 1.2          # s，等 Nav2 停止发 cmd_vel
+    cooldown: 4.0             # s
+
+    # 危险区标记
+    mark_enabled: true
+    # 起点必须越过「足迹前缘 0.209 + 膨胀 0.12」，否则标记压在车身上会判原地碰撞
+    mark_min: 0.35
+    mark_max: 0.85
+    mark_half_angle_deg: 25.0
+    mark_step: 0.05
+    mark_dedup: 0.08
+    mark_z: 0.05
+    mark_ttl: 300.0
+    hazard_rate: 2.0
+
+    journal_file: /home/wheeltec/wheeltec_ros2/maps/hazards.json
+    event_file: /home/wheeltec/wheeltec_ros2/maps/stuck_events.log
+    dry_run: false
+    debug_log: false
+
+patrol_planner:
+  ros__parameters:
+    # Nav2 中止后尝试倒退；成功跳过该点，失败暂停，不绕过碰撞检查
+    backup_on_abort: true
+    backup_distance: 0.20
+    backup_speed: 0.05
+    backup_timeout: 8.0
+    backup_max_attempts: 2  # 连续脱困尝试次数上限，倒退成功后清零
+    map_topic: /map
+    # 小场地（如宿舍）：净距和间距都要小，否则几乎采不到航点
+    clearance: 0.15            # m，航点距障碍最小距离（真正的碰撞检查交给 Nav2）
+    spacing: 0.60              # m，航点之间最小间距（小场地必须小）
+    min_points: 3              # 少于这个数就退化为「最远点往返」
+    skip_near: 0.60             # m，绕行起点要离车这么远（太近 Nav2 直接判规划失败）
+    min_goal_dist: 0.20         # m，只防目标压在车体上（必须 <= reach_radius，否则造死亡区间）
+    max_points: 16              # 航点数量上限
+    reach_radius: 0.20         # m，判定到达
+    loops: 0                   # 0=无限循环
+    goal_timeout: 90.0         # s，单点超时（最后保险）
+    stall_timeout: 10.0         # s，目标发出多久还没位移就判卡住（然后换下一个点）
+    max_stuck_streak: 3         # 连续卡住几次就停机报警（车物理卡住了）
+    stall_dist: 0.03            # m，位移超过此值才算「真的动了」
+    fail_cooldown: 6.0         # s，失败后等待（脱困后车需要时间回正）
+    cancel_settle: 2.0          # s，Nav2 确认取消后再等这么久才发下一个目标
+    max_fails: 2               # 单点最多失败次数（别死磕同一个点）
+    empty_loop_cooldown: 15.0  # s，整圈一个点都没到达时冷却，防空转
+    start_delay: 5.0           # s，启动后等定位稳定
+    hazard_topic: /hazard_cloud  # 危险点来源（空字符串=不订阅）
+    hazard_radius: 0.35        # m，危险点膨胀半径
+    hazard_max_nodes: 3        # 最多按几个聚类簇挖洞（防一次卡死几十个点挖光场地）
+    replan_on_fail: true       # 航点反复失败时按当前位姿+危险点重规划
+    replan_cooldown: 60.0      # s，两次重规划最小间隔
+    coverage_check: true        # 规划后自检雷达覆盖率（360度视线，遮挡计入）
+    coverage_min: 0.95          # 低于此比例打 WARN
+    # ---- 异物响应（发现异物 -> 开过去 -> 停车等相机识别）----
+    anomaly_topic: /anomaly_pose  # 空字符串=不响应异物
+    inspect_enabled: true
+    inspect_dist: 1.20          # m，观察位参考点距异物；不等于车头净空
+    inspect_min_dist: 0.80
+    inspect_fail_cooldown: 60.0  # 观察失败区域暂不重试
+    inspect_search_timeout: 30.0 # 单次候选路径验证总预算
+    inspect_candidate_clearance: 0.15 # 静态地图初筛净空；完整车体和路径由Nav2验证
+    semantic_file: /home/wheeltec/wheeltec_ros2/maps/bedroom_semantic_objects.json
+    semantic_radius: 0.15       # 物体估计半径，规划另加clearance
+    semantic_ttl: 180.0         # 过期标记待复核，不确认已移除
+    inspect_duration: 8.0       # s，停车识别时长（够 YOLO 确认 3 帧）
+    anomaly_timeout: 90.0      # s，异物位置多久过期
+    track_radius: 0.50          # m，同位置视为同一异物
+    inspected_ttl: 180.0        # s，看过多久后允许重看
+    dry_run: false             # true=只规划不发目标
+    state_topic: /patrol_state
+    marker_topic: /patrol_markers
